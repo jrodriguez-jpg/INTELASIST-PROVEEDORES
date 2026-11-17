@@ -3,6 +3,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { constantTimeEqual, createSessionToken, verifySessionToken } from './auth.js';
+import { BaseValidationError, validateBaseUpdate } from './base.js';
 import { applyCors, readAllowedOrigins } from './cors.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -204,6 +205,36 @@ async function supabaseRequest(method, suffix, body) {
   return responseText ? JSON.parse(responseText) : null;
 }
 
+async function updateSupabaseBase(base) {
+  const response = await fetch(`${config.supabaseUrl}/rest/v1/rpc/update_provider_base`, {
+    method: 'POST',
+    headers: {
+      apikey: config.supabaseServiceKey,
+      Authorization: `Bearer ${config.supabaseServiceKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      p_current_company: base.currentCompany,
+      p_current_base_phone: base.currentBasePhone,
+      p_province: base.province,
+      p_base_name: base.baseName,
+      p_base_phone: base.basePhone,
+      p_manager: base.manager,
+      p_zone: base.zone,
+    }),
+  });
+  const responseText = await response.text();
+  if (!response.ok) {
+    console.error(`Supabase base update failed (${response.status}): ${responseText}`);
+    throw new HttpError(502, 'No se pudo actualizar la base.');
+  }
+  const updated = Number(responseText);
+  if (!Number.isInteger(updated) || updated < 1) {
+    throw new HttpError(404, 'No se encontró la base que deseas actualizar.');
+  }
+  return updated;
+}
+
 async function handleApi(request, response, url) {
   if (request.method === 'OPTIONS') {
     response.writeHead(204);
@@ -225,6 +256,10 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { token, role });
   }
 
+  if (request.method === 'GET' && url.pathname === '/api/health') {
+    return sendJson(response, 200, { status: 'ok' });
+  }
+
   if (request.method === 'GET' && url.pathname === '/api/session') {
     const session = getSession(request);
     return sendJson(response, 200, { role: session.role, expiresAt: session.expiresAt });
@@ -235,6 +270,13 @@ async function handleApi(request, response, url) {
     const provider = validateProvider(await readJson(request));
     const result = await supabaseRequest('POST', '', provider);
     return sendJson(response, 201, result);
+  }
+
+  if (url.pathname === '/api/bases' && request.method === 'PATCH') {
+    requireAdmin(request);
+    const base = validateBaseUpdate(await readJson(request), PROVINCES);
+    const updated = await updateSupabaseBase(base);
+    return sendJson(response, 200, { updated });
   }
 
   const providerMatch = url.pathname.match(/^\/api\/proveedores\/([0-9a-f-]{36})$/i);
@@ -322,10 +364,12 @@ const server = createServer(async (request, response) => {
     }
     return serveStatic(request, response, url.pathname);
   } catch (error) {
-    const status = error instanceof HttpError ? error.status : 500;
+    const status = error instanceof HttpError || error instanceof BaseValidationError
+      ? error.status
+      : 500;
     if (status === 500) console.error('Request failed:', error);
     if (!response.headersSent) sendJson(response, status, {
-      error: error instanceof HttpError ? error.message : 'Ocurrió un error interno.',
+      error: status < 500 ? error.message : 'Ocurrió un error interno.',
     });
     else response.destroy();
   }

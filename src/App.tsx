@@ -10,6 +10,7 @@ import {
 import { supabase, type ProveedorRow } from '@/lib/supabase';
 import { AddProveedorModal } from '@/components/AddProveedorModal';
 import { AddBaseModal } from '@/components/AddBaseModal';
+import { EditBaseModal, type BaseEditData } from '@/components/EditBaseModal';
 import { AccessGate } from '@/components/AccessGate';
 import { EditProveedorModal } from '@/components/EditProveedorModal';
 import { apiRequest, type AccessRole, type AccessSession } from '@/lib/api';
@@ -38,6 +39,39 @@ function rowToProveedor(r: ProveedorRow): Proveedor {
 
 const SESSION_KEY = 'intelasist-session';
 const PROVIDERS_CACHE_KEY = 'intelasist-proveedores-cache-v1';
+let providersFetchPromise: Promise<Proveedor[]> | null = null;
+let providersDataCache: { data: Proveedor[]; fetchedAt: number } | null = null;
+const PROVIDERS_CACHE_TTL_MS = 60_000;
+
+function fetchProviders(forceRefresh = false) {
+  if (
+    !forceRefresh
+    && providersDataCache
+    && Date.now() - providersDataCache.fetchedAt < PROVIDERS_CACHE_TTL_MS
+  ) {
+    return Promise.resolve(providersDataCache.data);
+  }
+  if (providersFetchPromise) return providersFetchPromise;
+  const request = Promise.resolve(supabase
+    .from('proveedores')
+    .select('id,nombre,empresa,rol,provincias,telefono,correo,zona,notas')
+  ).then(({ data, error }) => {
+    if (error) throw error;
+    const providers = (data as ProveedorRow[]).map(rowToProveedor);
+    providersDataCache = { data: providers, fetchedAt: Date.now() };
+    return providers;
+  });
+  providersFetchPromise = request;
+  void request.then(
+    () => {
+      if (providersFetchPromise === request) providersFetchPromise = null;
+    },
+    () => {
+      if (providersFetchPromise === request) providersFetchPromise = null;
+    },
+  );
+  return request;
+}
 
 function restoreCachedProviders(): Proveedor[] {
   const stored = sessionStorage.getItem(PROVIDERS_CACHE_KEY);
@@ -74,6 +108,7 @@ function cacheProviders(providers: Proveedor[]) {
 
 interface GrupoEmpresa {
   id: string;
+  empresaCompleta: string;
   empresa: string;
   telefonoBase: string | null;
   encargado: string | null;
@@ -128,6 +163,7 @@ function crearGruposEmpresa(proveedores: Proveedor[]): GrupoEmpresa[] {
 
     return {
       id,
+      empresaCompleta,
       empresa,
       telefonoBase,
       encargado: encargadoEnNotas ?? contactoBase?.nombre ?? null,
@@ -194,12 +230,14 @@ function EmpresaCard({
   deletingId,
   onDelete,
   onEdit,
+  onEditBase,
   canManage,
 }: {
   grupo: GrupoEmpresa;
   deletingId: string | null;
   onDelete: (id: string) => void;
   onEdit: (contacto: Proveedor) => void;
+  onEditBase: (base: GrupoEmpresa) => void;
   canManage: boolean;
 }) {
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
@@ -236,6 +274,17 @@ function EmpresaCard({
               <h3 className="break-words text-lg font-semibold leading-tight tracking-tight sm:text-xl">
                 {grupo.empresa}
               </h3>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => onEditBase(grupo)}
+                  className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10px] font-semibold text-sky-200 transition-colors hover:bg-white/10 hover:text-white"
+                  aria-label={`Editar base ${grupo.empresa}`}
+                >
+                  <Pencil className="h-3 w-3" />
+                  Editar base
+                </button>
+              )}
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {grupo.provincias.map((provincia) => (
                   <span
@@ -439,7 +488,19 @@ export default function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [baseModalOpen, setBaseModalOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<Proveedor | null>(null);
+  const [editingBase, setEditingBase] = useState<BaseEditData | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetchProviders().catch((error: unknown) => {
+      console.warn('La precarga del directorio falló; se volverá a intentar después de validar el acceso:', error);
+    });
+    if (import.meta.env.PROD) {
+      void apiRequest<{ status: string }>('/health').catch((error: unknown) => {
+        console.warn('No se pudo anticipar la conexión con el servidor de acceso:', error);
+      });
+    }
+  }, []);
 
   useEffect(() => {
     const stored = sessionStorage.getItem(SESSION_KEY);
@@ -493,15 +554,10 @@ export default function App() {
   };
 
   // Cargar proveedores desde Supabase
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async (forceRefresh = false) => {
     try {
-      const { data, error } = await supabase
-        .from('proveedores')
-        .select('id,nombre,empresa,rol,provincias,telefono,correo,zona,notas');
-      if (error) throw error;
-
       setLoadError(null);
-      setProveedores((data as ProveedorRow[]).map(rowToProveedor));
+      setProveedores(await fetchProviders(forceRefresh));
       setLoading(false);
     } catch (error) {
       console.error('No se pudieron cargar los contactos de Supabase:', error);
@@ -525,6 +581,7 @@ export default function App() {
       new: Record<string, unknown>;
       old: Record<string, unknown>;
     }) => {
+      providersDataCache = null;
       if (payload.eventType === 'DELETE') {
         const deletedId = payload.old.id;
         if (typeof deletedId === 'string') {
@@ -549,7 +606,7 @@ export default function App() {
       initialLoadComplete = true;
       pendingEvents.forEach(applyRealtimeEvent);
       pendingEvents.length = 0;
-      if (refreshAfterInitialLoad) void cargar();
+      if (refreshAfterInitialLoad) void cargar(true);
     });
 
     const channel = supabase
@@ -569,12 +626,14 @@ export default function App() {
         if (status === 'SUBSCRIBED') {
           if (hasSubscribed) {
             if (initialLoadComplete) {
-              void cargar();
+              void cargar(true);
             } else {
               refreshAfterInitialLoad = true;
             }
           } else if (initialLoadComplete) {
-            void cargar();
+            void cargar(true);
+          } else {
+            refreshAfterInitialLoad = true;
           }
           hasSubscribed = true;
         }
@@ -683,6 +742,18 @@ export default function App() {
     setSidebarOpen(false);
   };
 
+  const handleEditBase = (base: GrupoEmpresa) => {
+    setEditingBase({
+      currentCompany: base.empresaCompleta,
+      currentBasePhone: base.telefonoBase ?? '',
+      baseName: base.empresa,
+      basePhone: base.telefonoBase ?? '',
+      manager: base.encargado ?? '',
+      province: base.provincias[0] ?? '',
+      zone: base.zonas.join(' / '),
+    });
+  };
+
   const handleDelete = async (id: string) => {
     if (!session || session.role !== 'admin') return;
     if (!window.confirm('¿Seguro que deseas eliminar este contacto?')) return;
@@ -692,7 +763,7 @@ export default function App() {
         method: 'DELETE',
         token: session.token,
       });
-      await cargar();
+      await cargar(true);
     } catch (error) {
       console.error('No se pudo eliminar el contacto:', error);
       setLoadError(error instanceof Error ? error.message : 'No se pudo eliminar el contacto.');
@@ -908,7 +979,7 @@ export default function App() {
               <span className="flex-1">{loadError}</span>
               <button
                 type="button"
-                onClick={() => void cargar()}
+                onClick={() => void cargar(true)}
                 className="rounded-md px-2 py-1 font-semibold text-red-800 hover:bg-red-100"
               >
                 Reintentar
@@ -935,6 +1006,7 @@ export default function App() {
                   deletingId={deletingId}
                   onDelete={handleDelete}
                   onEdit={setEditingContact}
+                  onEditBase={handleEditBase}
                   canManage={canManage}
                 />
               ))}
@@ -946,21 +1018,27 @@ export default function App() {
       <AddProveedorModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        onSaved={cargar}
+        onSaved={() => cargar(true)}
         proveedores={proveedores}
         token={session.token}
       />
       <AddBaseModal
         open={baseModalOpen}
         onClose={() => setBaseModalOpen(false)}
-        onSaved={cargar}
+        onSaved={() => cargar(true)}
         token={session.token}
       />
       <EditProveedorModal
         proveedor={editingContact}
         token={session.token}
         onClose={() => setEditingContact(null)}
-        onSaved={cargar}
+        onSaved={() => cargar(true)}
+      />
+      <EditBaseModal
+        base={editingBase}
+        token={session.token}
+        onClose={() => setEditingBase(null)}
+        onSaved={() => cargar(true)}
       />
     </div>
   );
