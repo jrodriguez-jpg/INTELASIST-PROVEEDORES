@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Building2, Loader2, MapPin, Phone, Save, User, X } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 
@@ -26,6 +26,8 @@ function formatPhone(value: string) {
   return null;
 }
 
+type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+
 export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
   const [baseName, setBaseName] = useState('');
   const [basePhone, setBasePhone] = useState('');
@@ -33,15 +35,145 @@ export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
   const [zone, setZone] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const [loadedBaseKey, setLoadedBaseKey] = useState<string | null>(null);
+  const lastSavedNamePhone = useRef<{ key: string; baseName: string; basePhone: string } | null>(null);
+  const draftBase = useRef({
+    key: '',
+    baseName: '',
+    basePhone: '',
+    manager: '',
+    zone: '',
+  });
+  const autoSaveQueue = useRef(Promise.resolve());
+  const baseRef = useRef(base);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
 
   useEffect(() => {
     if (!base) return;
+    baseRef.current = base;
     setBaseName(base.baseName);
     setBasePhone(base.basePhone);
     setManager(base.manager);
     setZone(base.zone);
     setError(null);
+    const key = `${base.currentCompany}|${base.province}`;
+    lastSavedNamePhone.current = { key, baseName: base.baseName, basePhone: base.basePhone };
+    draftBase.current = {
+      key,
+      baseName: base.baseName,
+      basePhone: base.basePhone,
+      manager: base.manager,
+      zone: base.zone,
+    };
+    setLoadedBaseKey(key);
+    setAutoSaveStatus('idle');
+    setAutoSaveError(null);
   }, [base]);
+
+  const baseKey = base ? `${base.currentCompany}|${base.province}` : '';
+  draftBase.current = { key: baseKey, baseName, basePhone, manager, zone };
+
+  useEffect(() => {
+    if (!base || loadedBaseKey !== baseKey) return undefined;
+    const saved = lastSavedNamePhone.current;
+    if (!saved || saved.key !== baseKey) return undefined;
+
+    const draft = { ...draftBase.current };
+    if (draft.baseName.trim() === saved.baseName && draft.basePhone.trim() === saved.basePhone) {
+      return undefined;
+    }
+
+    setAutoSaveStatus('pending');
+    setAutoSaveError(null);
+    const timeout = window.setTimeout(() => {
+      const snapshot = { ...draftBase.current };
+      const save = autoSaveQueue.current.then(async () => {
+        const latestSaved = lastSavedNamePhone.current;
+        const currentBase = baseRef.current;
+        if (!latestSaved || latestSaved.key !== snapshot.key || !currentBase) return;
+
+        const nextBaseName = snapshot.baseName.trim();
+        const nextBasePhone = formatPhone(snapshot.basePhone);
+        if (!nextBaseName || !nextBasePhone || !snapshot.manager.trim()) {
+          setAutoSaveError(
+            !nextBaseName
+              ? 'El nombre de la base es obligatorio.'
+              : !nextBasePhone
+                ? 'El teléfono de la base debe tener 7 u 8 dígitos.'
+                : 'El encargado es obligatorio.',
+          );
+          setAutoSaveStatus('error');
+          return;
+        }
+
+        if (
+          nextBaseName === latestSaved.baseName
+          && nextBasePhone === latestSaved.basePhone
+        ) {
+          setAutoSaveStatus('saved');
+          return;
+        }
+
+        setAutoSaveStatus('saving');
+        try {
+          await apiRequest('/bases', {
+            method: 'PATCH',
+            token,
+            body: {
+              currentCompany: currentBase.currentCompany,
+              currentBasePhone: currentBase.currentBasePhone,
+              province: currentBase.province,
+              baseName: nextBaseName,
+              basePhone: nextBasePhone,
+              manager: snapshot.manager.trim(),
+              zone: snapshot.zone.trim(),
+            },
+          });
+          lastSavedNamePhone.current = {
+            key: snapshot.key,
+            baseName: nextBaseName,
+            basePhone: nextBasePhone,
+          };
+          baseRef.current = {
+            ...currentBase,
+            currentCompany: `${nextBaseName} ${nextBasePhone}`,
+            currentBasePhone: nextBasePhone,
+            baseName: nextBaseName,
+            basePhone: nextBasePhone,
+          };
+          onSavedRef.current();
+          const currentDraft = draftBase.current;
+          setAutoSaveStatus(
+            currentDraft.key === snapshot.key
+              && currentDraft.baseName.trim() === nextBaseName
+              && formatPhone(currentDraft.basePhone) === nextBasePhone
+              ? 'saved'
+              : 'pending',
+          );
+        } catch (requestError) {
+          setAutoSaveError(
+            requestError instanceof Error
+              ? requestError.message
+              : 'No se pudo guardar el nombre o teléfono en Supabase.',
+          );
+          setAutoSaveStatus('error');
+        }
+      });
+      autoSaveQueue.current = save.catch((requestError: unknown) => {
+        setAutoSaveError(
+          requestError instanceof Error
+            ? requestError.message
+            : 'No se pudo guardar el nombre o teléfono en Supabase.',
+        );
+        setAutoSaveStatus('error');
+      });
+    }, 600);
+
+    return () => window.clearTimeout(timeout);
+  }, [baseKey, base, loadedBaseKey, baseName, basePhone, token]);
 
   if (!base) return null;
 
@@ -56,19 +188,32 @@ export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
 
     setSaving(true);
     try {
+      const currentBase = baseRef.current ?? base;
       await apiRequest('/bases', {
         method: 'PATCH',
         token,
         body: {
-          currentCompany: base.currentCompany,
-          currentBasePhone: base.currentBasePhone,
-          province: base.province,
+          currentCompany: currentBase.currentCompany,
+          currentBasePhone: currentBase.currentBasePhone,
+          province: currentBase.province,
           baseName: baseName.trim(),
           basePhone: formattedPhone,
           manager: manager.trim(),
           zone: zone.trim(),
         },
       });
+      lastSavedNamePhone.current = {
+        key: baseKey,
+        baseName: baseName.trim(),
+        basePhone: formattedPhone,
+      };
+      baseRef.current = {
+        ...currentBase,
+        currentCompany: `${baseName.trim()} ${formattedPhone}`,
+        currentBasePhone: formattedPhone,
+        baseName: baseName.trim(),
+        basePhone: formattedPhone,
+      };
       await onSaved();
       onClose();
     } catch (requestError) {
@@ -79,6 +224,7 @@ export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
   };
 
   const fieldCls = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-100';
+  const autoSaveBusy = autoSaveStatus === 'pending' || autoSaveStatus === 'saving';
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm">
@@ -93,7 +239,7 @@ export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
               <p className="text-xs text-slate-500">Los cambios se aplicarán a todos sus contactos.</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} disabled={saving} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 disabled:opacity-60" aria-label="Cerrar">
+          <button type="button" onClick={onClose} disabled={saving || autoSaveBusy} className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 disabled:opacity-60" aria-label="Cerrar">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -133,10 +279,22 @@ export function EditBaseModal({ base, token, onClose, onSaved }: Props) {
           </p>
 
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p>}
+          <p
+            className={`text-xs ${
+              autoSaveStatus === 'error' ? 'text-red-700' : 'text-slate-500'
+            }`}
+            role={autoSaveStatus === 'error' ? 'alert' : 'status'}
+          >
+            {autoSaveStatus === 'pending' && 'Guardado automático pendiente...'}
+            {autoSaveStatus === 'saving' && 'Guardando nombre o teléfono en Supabase...'}
+            {autoSaveStatus === 'saved' && 'Nombre y teléfono guardados en Supabase.'}
+            {autoSaveStatus === 'error' && (autoSaveError ?? 'No se pudo guardar en Supabase.')}
+            {autoSaveStatus === 'idle' && 'El nombre y el teléfono se guardan automáticamente al terminar de editarlos.'}
+          </p>
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button type="button" onClick={onClose} disabled={saving} className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60">Cancelar</button>
-            <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60">
+            <button type="button" onClick={onClose} disabled={saving || autoSaveBusy} className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60">Cancelar</button>
+            <button type="submit" disabled={saving || autoSaveBusy} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-60">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               {saving ? 'Guardando...' : 'Guardar base'}
             </button>

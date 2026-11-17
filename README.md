@@ -40,6 +40,7 @@ La pantalla de inicio solicita un código general:
 - El código de solo lectura permite ver el directorio sin controles de creación, edición o eliminación.
 - El código de administración habilita agregar contactos por separado de las bases, editar contactos y datos de la base (nombre, teléfono principal, encargado y zona), y borrar registros.
 - Para registrar una empresa, usa **Nueva base** e ingresa el nombre, teléfono principal, encargado, provincia y categorías de servicio. Después, usa **Agregar contacto** para guardar cada persona seleccionando una base existente e ingresando su nombre y teléfono directo.
+- Al editar un contacto o una base, los cambios de nombre y teléfono se guardan automáticamente en Supabase al dejar de escribir. La interfaz indica si están pendientes, guardándose o guardados; los demás campos se guardan con **Guardar cambios**.
 
 Las sesiones tienen una vigencia de 12 horas. El backend valida cada operación de escritura, por lo que ocultar controles en el navegador no es la única barrera. Configura `VIEWER_ACCESS_CODE`, `ADMIN_ACCESS_CODE` y un `SESSION_SECRET` aleatorio de al menos 32 caracteres como secretos del servidor. Los dos códigos deben ser distintos. No guardes los códigos reales en `.env.example`, Git, Vercel ni variables `VITE_*`.
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileText, Loader2, Mail, MapPin, Phone, Save, User, X } from 'lucide-react';
 import { NOMBRES_PROVINCIAS, type Proveedor, type Rol } from '@/data/providers';
 import { apiRequest } from '@/lib/api';
@@ -16,6 +16,8 @@ const ROLES: { id: Rol; label: string }[] = [
   { id: 'hogar', label: 'Hogar' },
 ];
 
+type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+
 export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props) {
   const [nombre, setNombre] = useState('');
   const [empresa, setEmpresa] = useState('');
@@ -27,19 +29,149 @@ export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props
   const [notas, setNotas] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>('idle');
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const [loadedProviderId, setLoadedProviderId] = useState<string | null>(null);
+  const lastSavedNamePhone = useRef<{ id: string; nombre: string; telefono: string } | null>(null);
+  const draftNamePhone = useRef({ id: '', nombre: '', telefono: '' });
+  const autoSaveQueue = useRef(Promise.resolve());
+  const providerRef = useRef(proveedor);
+  const onSavedRef = useRef(onSaved);
+  if (providerRef.current?.id !== proveedor?.id) providerRef.current = proveedor;
+  onSavedRef.current = onSaved;
 
   useEffect(() => {
-    if (!proveedor) return;
-    setNombre(proveedor.nombre);
-    setEmpresa(proveedor.empresa ?? '');
-    setRoles(proveedor.rol);
-    setProvincias(proveedor.provincias);
-    setTelefono(proveedor.telefono ?? '');
-    setCorreo(proveedor.correo ?? '');
-    setZona(proveedor.zona ?? '');
-    setNotas(proveedor.notas ?? '');
+    const currentProvider = providerRef.current;
+    if (!currentProvider) return;
+    setNombre(currentProvider.nombre);
+    setEmpresa(currentProvider.empresa ?? '');
+    setRoles(currentProvider.rol);
+    setProvincias(currentProvider.provincias);
+    setTelefono(currentProvider.telefono ?? '');
+    setCorreo(currentProvider.correo ?? '');
+    setZona(currentProvider.zona ?? '');
+    setNotas(currentProvider.notas ?? '');
     setError(null);
-  }, [proveedor]);
+    const saved = {
+      id: currentProvider.id,
+      nombre: currentProvider.nombre,
+      telefono: currentProvider.telefono ?? '',
+    };
+    lastSavedNamePhone.current = saved;
+    draftNamePhone.current = saved;
+    setLoadedProviderId(currentProvider.id);
+    setAutoSaveStatus('idle');
+    setAutoSaveError(null);
+  }, [proveedor?.id]);
+
+  draftNamePhone.current = {
+    id: proveedor?.id ?? '',
+    nombre,
+    telefono,
+  };
+
+  useEffect(() => {
+    const currentProvider = providerRef.current;
+    if (!currentProvider || loadedProviderId !== currentProvider.id) return undefined;
+    const saved = lastSavedNamePhone.current;
+    if (!saved || saved.id !== currentProvider.id) return undefined;
+
+    const draft = { ...draftNamePhone.current };
+    if (
+      draft.nombre.trim() === saved.nombre
+      && draft.telefono.trim() === saved.telefono
+    ) {
+      return undefined;
+    }
+
+    setAutoSaveStatus('pending');
+    setAutoSaveError(null);
+    const timeout = window.setTimeout(() => {
+      const snapshot = { ...draftNamePhone.current };
+      const save = autoSaveQueue.current.then(async () => {
+        const latestSaved = lastSavedNamePhone.current;
+        if (!latestSaved || latestSaved.id !== snapshot.id) return;
+
+        const nextName = snapshot.nombre.trim();
+        const nextPhone = snapshot.telefono.trim();
+        if (!nextName) {
+          setAutoSaveError('El nombre es obligatorio.');
+          setAutoSaveStatus('error');
+          return;
+        }
+
+        const patch: Partial<Pick<Proveedor, 'nombre' | 'telefono' | 'empresa'>> = {};
+        if (nextName !== latestSaved.nombre) patch.nombre = nextName;
+        if (nextPhone !== latestSaved.telefono) patch.telefono = nextPhone;
+        if (!Object.keys(patch).length) {
+          setAutoSaveStatus('saved');
+          return;
+        }
+
+        if (patch.telefono !== undefined) {
+          const currentProvider = providerRef.current;
+          const basePhone = currentProvider?.empresa?.match(/(\d{3,4}-\d{4})\s*$/)?.[1];
+          const contactIsBase = basePhone
+            && latestSaved.telefono.replace(/\D/g, '') === basePhone.replace(/\D/g, '');
+          if (contactIsBase) {
+            patch.empresa = [
+              currentProvider?.empresa?.replace(/\s*\d{3,4}-\d{4}\s*$/, '').trim(),
+              nextPhone,
+            ].filter(Boolean).join(' ');
+          }
+        }
+
+        setAutoSaveStatus('saving');
+        try {
+          await apiRequest(`/proveedores/${encodeURIComponent(snapshot.id)}`, {
+            method: 'PATCH',
+            token,
+            body: patch,
+          });
+          lastSavedNamePhone.current = {
+            id: snapshot.id,
+            nombre: nextName,
+            telefono: nextPhone,
+          };
+          const currentProvider = providerRef.current;
+          if (currentProvider) {
+            providerRef.current = {
+              ...currentProvider,
+              nombre: nextName,
+              telefono: nextPhone,
+              ...(patch.empresa === undefined ? {} : { empresa: patch.empresa }),
+            };
+          }
+          onSavedRef.current();
+          const currentDraft = draftNamePhone.current;
+          setAutoSaveStatus(
+            currentDraft.id === snapshot.id
+              && currentDraft.nombre.trim() === nextName
+              && currentDraft.telefono.trim() === nextPhone
+              ? 'saved'
+              : 'pending',
+          );
+        } catch (requestError) {
+          setAutoSaveError(
+            requestError instanceof Error
+              ? requestError.message
+              : 'No se pudo guardar el nombre o teléfono en Supabase.',
+          );
+          setAutoSaveStatus('error');
+        }
+      });
+      autoSaveQueue.current = save.catch((requestError: unknown) => {
+        setAutoSaveError(
+          requestError instanceof Error
+            ? requestError.message
+            : 'No se pudo guardar el nombre o teléfono en Supabase.',
+        );
+        setAutoSaveStatus('error');
+      });
+    }, 600);
+
+    return () => window.clearTimeout(timeout);
+  }, [nombre, telefono, proveedor?.id, loadedProviderId, token]);
 
   if (!proveedor) return null;
 
@@ -79,6 +211,11 @@ export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props
           notas: notas.trim(),
         },
       });
+      lastSavedNamePhone.current = {
+        id: proveedor.id,
+        nombre: nombre.trim(),
+        telefono: telefono.trim(),
+      };
       onSaved();
       onClose();
     } catch (requestError) {
@@ -89,6 +226,7 @@ export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props
   };
 
   const fieldCls = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100';
+  const autoSaveBusy = autoSaveStatus === 'pending' || autoSaveStatus === 'saving';
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm">
@@ -98,7 +236,7 @@ export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props
             <h2 className="text-base font-semibold text-slate-900">Actualizar contacto</h2>
             <p className="text-xs text-slate-500">Modifica los datos de esta base.</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="Cerrar">
+          <button type="button" onClick={onClose} disabled={saving || autoSaveBusy} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-60" aria-label="Cerrar">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -167,10 +305,22 @@ export function EditProveedorModal({ proveedor, token, onClose, onSaved }: Props
           </label>
 
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p>}
+          <p
+            className={`text-xs ${
+              autoSaveStatus === 'error' ? 'text-red-700' : 'text-slate-500'
+            }`}
+            role={autoSaveStatus === 'error' ? 'alert' : 'status'}
+          >
+            {autoSaveStatus === 'pending' && 'Guardado automático pendiente...'}
+            {autoSaveStatus === 'saving' && 'Guardando nombre o teléfono en Supabase...'}
+            {autoSaveStatus === 'saved' && 'Nombre y teléfono guardados en Supabase.'}
+            {autoSaveStatus === 'error' && (autoSaveError ?? 'No se pudo guardar en Supabase.')}
+            {autoSaveStatus === 'idle' && 'El nombre y el teléfono se guardan automáticamente al terminar de editarlos.'}
+          </p>
 
           <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button type="button" onClick={onClose} className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">Cancelar</button>
-            <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60">
+            <button type="button" onClick={onClose} disabled={saving || autoSaveBusy} className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-60">Cancelar</button>
+            <button type="submit" disabled={saving || autoSaveBusy} className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-60">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               {saving ? 'Guardando...' : 'Guardar cambios'}
             </button>
