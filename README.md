@@ -21,15 +21,20 @@ Aplica las migraciones en orden en el SQL Editor de Supabase:
 2. `supabase/migrations/20261020000000_enable_proveedores_realtime.sql` habilita los permisos de la aplicación y agrega la tabla a Supabase Realtime.
 3. `supabase/migrations/20261021010000_restrict_provider_writes.sql` revoca INSERT, UPDATE y DELETE a `anon` y `authenticated`; las escrituras autorizadas pasan por el backend.
 4. `supabase/migrations/20261106190000_add_missing_panama_oeste_providers.sql` agrega, sin duplicar registros existentes, los siete contactos faltantes de tres bases de Panamá Oeste detectados en el directorio.
-5. `supabase/migrations/20261117210400_update_provider_base.sql` crea la función restringida al backend que actualiza los datos de una base y sus contactos asociados.
+5. `supabase/migrations/20261107011308_reconcile_inspector_directory.sql` corrige el nombre de la base Servi Express Vial y agrega a Heinstein Javier Castillos como inspector en Panamá Centro.
+6. `supabase/migrations/20261117210400_update_provider_base.sql` crea la función restringida al backend que actualiza los datos de una base y sus contactos asociados.
+7. `supabase/migrations/20261213180000_reconcile_towing_directory.sql` actualiza las coincidencias e incorpora los contactos faltantes del directorio de grúas como operadores, sin borrar otros registros.
+8. `supabase/migrations/20261213181000_reconcile_inspector_directory.sql` agrega o actualiza los contactos del directorio de inspecciones y suma el rol de inspector sin quitar otros roles.
 
 Aplica la tercera migración después de desplegar el nuevo backend y actualizar los frontends públicos (Render y Vercel, si ambos se usan). Confirma que el inicio de sesión funciona en cada dominio antes de revocar las escrituras directas del navegador.
 
 Aplica la cuarta migración desde el SQL Editor de Supabase para incorporar los contactos faltantes.
 
-La migración `supabase/migrations/20261107011308_reconcile_inspector_directory.sql` corrige el nombre de la base Servi Express Vial y agrega a Heinstein Javier Castillos como inspector en Panamá Centro.
+La sexta migración se aplica antes de desplegar el backend que permite editar una base. La función solo se puede ejecutar con el rol `service_role`.
 
-La quinta migración se aplica antes de desplegar el backend que permite editar una base. La función solo se puede ejecutar con el rol `service_role`.
+Aplica la séptima migración desde el SQL Editor de Supabase para sincronizar los contactos del directorio de grúas.
+
+Aplica la octava migración desde el SQL Editor de Supabase para sincronizar las bases y contactos del directorio de inspecciones.
 
 El directorio agrupa los contactos por empresa y provincia. Cada ficha muestra la empresa, el teléfono base, la zona y el encargado en un encabezado visual, seguido de etiquetas de servicio y una lista de contactos con sus teléfonos directos. Una misma empresa puede conservar fichas en varias provincias. Las tarjetas usan animaciones sutiles y respetan la preferencia del sistema por movimiento reducido. Para acelerar la apertura, la consulta pública de proveedores y la precarga del servidor comienzan en paralelo mientras se ingresa el código. Los datos pueden mostrarse desde caché mientras se actualizan desde Supabase, y los eventos Realtime actualizan solo el contacto afectado.
 
