@@ -242,38 +242,68 @@ WITH source (nombre, empresa, provincia, telefono, zona, notas) AS (
   ('Danny Lopez', 'Grúa Darién 6015-7681', 'Darién', '6627-8224', 'Metetí', 'Contacto de empresa: Kayra|POR COTIZACIÓN / ASIGNACIÓN MANUAL | PLATAFORMA | EQUIPO PESADO – COTIZACIÓN|Técnico / operador de emergencia'),
   ('Luis Pitti', 'Grúa Darién 6015-7681', 'Darién', '6792-0523', 'Metetí', 'Contacto de empresa: Kayra|POR COTIZACIÓN / ASIGNACIÓN MANUAL | PLATAFORMA | EQUIPO PESADO – COTIZACIÓN|Técnico / operador de emergencia')
 ),
+reconciled_source AS (
+  SELECT
+    nombre,
+    empresa,
+    array_agg(DISTINCT provincia ORDER BY provincia)::text[] AS provincias,
+    telefono,
+    zona,
+    string_agg(DISTINCT notas, ' | ' ORDER BY notas) AS notas
+  FROM source
+  GROUP BY nombre, empresa, telefono, zona
+),
 updated AS (
   UPDATE public.proveedores AS existing
   SET
-    nombre = source.nombre,
+    nombre = CASE
+      WHEN translate(lower(trim(existing.nombre)), 'áéíóúüñ', 'aeiouun')
+        = translate(lower(trim(source.nombre)), 'áéíóúüñ', 'aeiouun')
+      THEN existing.nombre
+      ELSE source.nombre
+    END,
     empresa = source.empresa,
     rol = CASE
       WHEN 'operador' = ANY(existing.rol) THEN existing.rol
       ELSE array_append(existing.rol, 'operador')
     END,
-    provincias = ARRAY[source.provincia]::text[],
+    provincias = source.provincias,
     telefono = source.telefono,
     zona = source.zona,
     notas = source.notas
-  FROM source
-  WHERE lower(trim(existing.nombre)) = lower(trim(source.nombre))
-    AND regexp_replace(coalesce(existing.telefono, ''), '\D', '', 'g')
-      = regexp_replace(source.telefono, '\D', '', 'g')
-    AND source.provincia = ANY(existing.provincias)
+  FROM reconciled_source AS source
+  WHERE translate(lower(trim(existing.nombre)), 'áéíóúüñ', 'aeiouun')
+      = translate(lower(trim(source.nombre)), 'áéíóúüñ', 'aeiouun')
+    AND (
+      regexp_replace(coalesce(existing.telefono, ''), '\D', '', 'g')
+        = regexp_replace(source.telefono, '\D', '', 'g')
+      OR (
+        source.empresa = 'Taller Hermanos Arauz 6871-9698'
+        AND source.nombre IN ('Alexander Ortiz', 'Roberto Arauz')
+      )
+    )
+    AND existing.provincias && source.provincias
   RETURNING existing.id
 ),
 inserted AS (
   INSERT INTO public.proveedores (nombre, empresa, rol, provincias, telefono, zona, notas)
-  SELECT source.nombre, source.empresa, ARRAY['operador']::text[], ARRAY[source.provincia]::text[],
+  SELECT source.nombre, source.empresa, ARRAY['operador']::text[], source.provincias,
     source.telefono, source.zona, source.notas
-  FROM source
+  FROM reconciled_source AS source
   WHERE NOT EXISTS (
     SELECT 1
     FROM public.proveedores AS existing
-    WHERE lower(trim(existing.nombre)) = lower(trim(source.nombre))
-      AND regexp_replace(coalesce(existing.telefono, ''), '\D', '', 'g')
-        = regexp_replace(source.telefono, '\D', '', 'g')
-      AND source.provincia = ANY(existing.provincias)
+    WHERE translate(lower(trim(existing.nombre)), 'áéíóúüñ', 'aeiouun')
+        = translate(lower(trim(source.nombre)), 'áéíóúüñ', 'aeiouun')
+      AND (
+        regexp_replace(coalesce(existing.telefono, ''), '\D', '', 'g')
+          = regexp_replace(source.telefono, '\D', '', 'g')
+        OR (
+          source.empresa = 'Taller Hermanos Arauz 6871-9698'
+          AND source.nombre IN ('Alexander Ortiz', 'Roberto Arauz')
+        )
+      )
+      AND existing.provincias && source.provincias
   )
   RETURNING id
 )

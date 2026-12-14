@@ -23,8 +23,8 @@ Aplica las migraciones en orden en el SQL Editor de Supabase:
 4. `supabase/migrations/20261106190000_add_missing_panama_oeste_providers.sql` agrega, sin duplicar registros existentes, los siete contactos faltantes de tres bases de Panamá Oeste detectados en el directorio.
 5. `supabase/migrations/20261107011308_reconcile_inspector_directory.sql` corrige el nombre de la base Servi Express Vial y agrega a Heinstein Javier Castillos como inspector en Panamá Centro.
 6. `supabase/migrations/20261117210400_update_provider_base.sql` crea la función restringida al backend que actualiza los datos de una base y sus contactos asociados.
-7. `supabase/migrations/20261213180000_reconcile_towing_directory.sql` actualiza las coincidencias e incorpora los contactos faltantes del directorio de grúas como operadores, sin borrar otros registros.
-8. `supabase/migrations/20261213235008_reconcile_inspector_directory.sql` agrega o actualiza los contactos del directorio de inspecciones y suma el rol de inspector sin quitar otros roles.
+7. `supabase/migrations/20261213235008_reconcile_inspector_directory.sql` agrega o actualiza los contactos del directorio de inspecciones y suma el rol de inspector sin quitar otros roles.
+8. `supabase/migrations/20261214000249_reconcile_towing_directory.sql` actualiza las coincidencias e incorpora los contactos faltantes del directorio de grúas como operadores, sin borrar otros registros.
 
 Aplica la tercera migración después de desplegar el nuevo backend y actualizar los frontends públicos (Render y Vercel, si ambos se usan). Confirma que el inicio de sesión funciona en cada dominio antes de revocar las escrituras directas del navegador.
 
