@@ -22,6 +22,6 @@ services:
       - key: SESSION_SECRET
         sync: false
       - key: ALLOWED_ORIGIN
-        sync: false
+        value: https://intelasist-proveedores.vercel.app
       - key: APP_ORIGINS
         sync: false
